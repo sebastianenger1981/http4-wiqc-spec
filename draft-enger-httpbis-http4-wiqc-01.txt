@@ -1,0 +1,1400 @@
+
+
+
+
+HTTP Working Group                                              S. Enger
+Internet-Draft                                                       ESE
+Intended status: Experimental                           December 7, 2026
+Expires: June 10, 2027
+
+
+  HTTP/4: Mapping HTTP Semantics over the WIQC Decentralized Real-Time
+ Torrent Transport Protocol with Geolocation-Aware Swarm Prioritization
+                   draft-enger-httpbis-http4-wiqc-01
+
+Abstract
+
+   This document specifies HTTP/4, an application-layer mapping of HTTP
+   semantics over a decentralized, peer-to-peer real-time streaming
+   transport protocol named WIQC (Web-Integrated QUIC-derived Content-
+   swarming), enhanced with Geolocation-Aware Swarm Prioritization.  By
+   design, the HTTP/4 protocol allows decentralized real-time streaming
+   via a torrent protocol called not QUIC but WIQC.  While HTTP/3
+   delegates stream multiplexing and congestion control to unicast
+   client-server QUIC connections, HTTP/4 extends these capabilities to
+   multipoint peer swarms.  WIQC integrates encrypted UDP stream
+   multiplexing with fine-grained cryptographic block verification using
+   SHA-256 Merkle hash trees, live sliding-window chunk addressing,
+   Unified Merkle Tree signatures for low-latency live streams, mutual
+   peer authentication without centralized certificate authorities, and
+   native UDP hole punching.
+
+   Revision -01 introduces Geolocation-Aware Swarm Prioritization
+   (Priority Matching A > B > C), enabling peers that are geographically
+   closer to one another to exchange higher-priority shares of content
+   across three hierarchical proximity tiers: domestic and same-city
+   swarms (Priority A, subdivided into A1 metro/city and A2 same-
+   country), same-continent regional neighbor swarms (Priority B), and
+   intercontinental baseline trunk links (Priority C).  This
+   specification defines the compact 32-bit GeoTag wire representation,
+   the GEO_CAPABILITY handshake option, the WIQC_GEO_ANNOUNCE control
+   frame, geo-weighted Earliest Deadline First (EDF) and upload-share
+   allocation, optional localized semantic adaptation hooks, RTT-bounded
+   anti-spoofing verification, and geolocation privacy safeguards.
+
+Status of This Memo
+
+   This Internet-Draft is submitted in full conformance with the
+   provisions of BCP 78 and BCP 79.
+
+   Internet-Drafts are working documents of the Internet Engineering
+   Task Force (IETF).  Note that other groups may also distribute
+
+
+
+
+Enger                     Expires June 10, 2027                 [Page 1]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   working documents as Internet-Drafts.  The list of current Internet-
+   Drafts is at https://datatracker.ietf.org/drafts/current/.
+
+   Internet-Drafts are draft documents valid for a maximum of six months
+   and may be updated, replaced, or obsoleted by other documents at any
+   time.  It is inappropriate to use Internet-Drafts as reference
+   material or to cite them other than as "work in progress."
+
+   This Internet-Draft will expire on June 10, 2027.
+
+Copyright Notice
+
+   Copyright (c) 2026 IETF Trust and the persons identified as the
+   document authors.  All rights reserved.
+
+   This document is subject to BCP 78 and the IETF Trust's Legal
+   Provisions Relating to IETF Documents
+   (https://trustee.ietf.org/license-info) in effect on the date of
+   publication of this document.  Please review these documents
+   carefully, as they describe your rights and restrictions with respect
+   to this document.  Code Components extracted from this document must
+   include Simplified BSD License text as described in Section 4.e of
+   the Trust Legal Provisions and are provided without warranty as
+   described in the Simplified BSD License.
+
+1.  Introduction
+
+   The architectural evolution of the Hypertext Transfer Protocol has
+   progressively decoupled high-level application semantics [RFC9110]
+   from underlying transport bindings.  While HTTP/1.1 and HTTP/2 rely
+   primarily on Transmission Control Protocol (TCP) connections, HTTP/3
+   [RFC9114] maps HTTP semantics onto the QUIC transport protocol
+   [RFC9000] to eliminate transport-layer head-of-line blocking and
+   reduce handshake latency.  However, HTTP/3 remains fundamentally
+   bound to a centralized, unicast client-server topology.  Real-time
+   media delivery and large-scale content distribution over HTTP/3 still
+   require centralized Content Delivery Network (CDN) relay
+   infrastructures [I-D.ietf-moq-transport].
+
+   This document establishes the foundational mandate for the next
+   generation of web transport:
+
+   The HTTP/4 protocol will allow decentralized real time streaming via
+   torrent protocol called not QUIC but WIQC.
+
+   To fulfill this mandate, this specification defines WIQC (Web-
+   Integrated QUIC-derived Content-swarming) as the underlying transport
+   layer for HTTP/4.  Rather than treating a resource origin as a single
+
+
+
+Enger                     Expires June 10, 2027                 [Page 2]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   IP endpoint, HTTP/4 treats content representations and live media
+   tracks as cryptographically verifiable swarms.  Peers participating
+   in an HTTP/4 exchange simultaneously act as consumers and relays,
+   exchanging independent streams and unreliable datagrams [RFC9221]
+   across a decentralized mesh.
+
+   A key operational limitation of geography-agnostic peer-to-peer
+   swarms is suboptimal cross-border and trans-oceanic traffic
+   amplification: peers frequently fetch identical blocks from distant
+   continents while nearby peers in the same city or country already
+   hold verified copies.  This inflates round-trip times (RTT), degrades
+   sub-second live streaming deadlines, and burdens long-haul transit
+   links.  To address this, HTTP/4 over WIQC integrates native
+   Geolocation-Aware Swarm Prioritization so that geographically closer
+   peers receive strictly higher priority shares of content (Priority
+   Matching: A > B > C).
+
+   WIQC synthesizes five core protocol mechanisms into a unified
+   transport layer:
+
+   1.  Multiplexed Encrypted Framing: Derived from [RFC9000], providing
+       connection migration, 0-RTT/1-RTT setup, and independent per-
+       stream flow control.
+
+   2.  Real-Time Swarm Integrity and Torrent Framing: Incorporating the
+       bin-based chunk addressing, Live Discard Window, and Unified
+       Merkle Tree live signature mechanisms of the Peer-to-Peer
+       Streaming Peer Protocol (PPSPP) [RFC7574] alongside the 16 KiB
+       SHA-256 Merkle leaf verification of BitTorrent v2 [BEP52].
+
+   3.  Sub-Second Media Hierarchy: Adapting the Track, Group, Subgroup,
+       and Object data model of Media over QUIC Transport
+       [I-D.ietf-moq-transport] so that each Subgroup maps to an
+       independent unidirectional WIQC stream for immediate peer-to-peer
+       forwarding and Earliest Deadline First (EDF) scheduling.
+
+   4.  Decentralized Mutual Authentication and NAT Traversal: Utilizing
+       self-signed X.509 certificates carrying the libp2p Public Key
+       Extension [LIBP2P-TLS] over TLS 1.3 [RFC9846] and native path-
+       probing frames [I-D.seemann-quic-nat-traversal] to establish
+       direct peer-to-peer paths across Network Address Translators
+       (NATs).
+
+   5.  Geolocation-Aware Priority Swarming: Organizing peers into three
+       proximity tiers (Priority A: same city / same country, Priority
+       B: same continent neighbor country, Priority C: intercontinental)
+       using coarse, privacy-preserving GeoTags validated against
+
+
+
+
+Enger                     Expires June 10, 2027                 [Page 3]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+       transport-layer RTT bounds to concentrate bandwidth locally and
+       minimize transit latency.
+
+2.  Conventions and Definitions
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and
+   "OPTIONAL" in this document are to be interpreted as described in BCP
+   14 [RFC2119] [RFC8174] when, and only when, they appear in all
+   capitals, as shown here.
+
+   This document uses the variable-length integer encoding and packet
+   formatting conventions defined in Section 1.3 of [RFC9000].
+
+   The following terms are used throughout this specification:
+
+   o  WIQC Endpoint: A network node implementing the WIQC transport
+      protocol capable of simultaneously initiating and accepting swarm
+      streams as both an HTTP/4 client (subscriber/leecher) and an
+      HTTP/4 peer server (publisher/seeder).
+
+   o  Swarm Identifier (Swarm ID): A cryptographic identifier uniquely
+      representing an HTTP/4 resource or live stream.  For static
+      representations, the Swarm ID is the 32-byte SHA-256 Merkle root
+      (pieces root) [BEP52].  For live streams, the Swarm ID is the
+      public key fingerprint of the origin publisher [RFC7574].
+
+   o  Leaf Block: The smallest unit of cryptographic verification in
+      WIQC, fixed at 16 KiB (16,384 bytes) in accordance with [BEP52].
+
+   o  Munro Hash: An interior node root of a power-of-two subtree within
+      a Unified Merkle Tree [RFC7574] that is cryptographically signed
+      by the live origin publisher via a WIQC_SIGNED_INTEGRITY frame to
+      authenticate dynamically generated live streaming chunks.
+
+   o  Subgroup Stream: A unidirectional WIQC stream carrying a sequence
+      of media or data Objects that share a delivery priority and
+      decoding dependency [I-D.ietf-moq-transport].
+
+   o  GeoTag: A compact 32-bit coarse geographic locality descriptor
+      encoding a peer's continent, ISO 3166-1 numeric country code
+      [ISO3166-1], coarse metro/city region bucket, and privacy/
+      verification flags without disclosing precise GPS coordinates.
+
+   o  Geolocation Share Swarm (Geo-Swarm): A logical proximity partition
+      of an HTTP/4 WIQC swarm grouping peers into Priority A (A1 same-
+      city and A2 same-country), Priority B (same-continent neighboring
+
+
+
+
+Enger                     Expires June 10, 2027                 [Page 4]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+      country), or Priority C (different continent) for prioritized
+      unchoking and chunk fetching.
+
+   o  Priority Matching (A > B > C): The normative peer-selection and
+      upload-share allocation rule ensuring geographically proximate
+      peers receive preferential bandwidth shares and lower-latency
+      scheduling slots while reserving baseline capacity for
+      intercontinental swarm ingestion.
+
+   o  RTT Sanity Bound: A transport-layer physical propagation check
+      comparing a peer's declared GeoTag distance against its measured
+      QUIC minimum round-trip time (min_rtt) to detect and mitigate
+      geolocation spoofing.
+
+3.  The WIQC Transport Protocol Architecture
+
+3.1.  Relationship to QUIC and Peer-to-Peer Swarming
+
+   WIQC preserves the UDP packet framing, long and short headers,
+   connection IDs, and per-stream reliability mechanisms of [RFC9000],
+   but replaces the asymmetric client-server session model with a
+   symmetric swarm channel model.  A single HTTP/4 logical request can
+   be satisfied concurrently by multiple WIQC connections to distinct
+   peers participating in the same Swarm ID, weighted by geographic
+   proximity.
+
+   Figure 1 illustrates the architectural layering of HTTP/4 over WIQC
+   compared to HTTP/2 and HTTP/3:
+
+   +-------------------------------------------------------------------+
+   |                    HTTP Semantics (RFC 9110)                      |
+   +-------------------+--------------------+--------------------------+
+   | HTTP/2 (RFC 9113) | HTTP/3 (RFC 9114)  |     HTTP/4 over WIQC     |
+   +-------------------+--------------------+--------------------------+
+   |   HPACK Framing   | QPACK + H3 Frames  | QPACK + RFC 9421 Sig.    |
+   +-------------------+--------------------+--------------------------+
+   | TLS 1.2/1.3 (PKIX)| QUIC Streams(9000) | MOQT Subgroups + Geo-EDF |
+   +-------------------+--------------------+--------------------------+
+   | TCP (Single Stream| TLS 1.3 (CA PKIX)  | WIQC Geo-Swarm (A>B>C)   |
+   +-------------------+--------------------+--------------------------+
+   |    IP / Unicast   |    UDP / Unicast   | Mutual TLS 1.3 (libp2p)  |
+   +-------------------+--------------------+--------------------------+
+   |                   |                    | UDP + Native Hole Punch  |
+   +-------------------+--------------------+--------------------------+
+
+           Figure 1: HTTP/4 over WIQC Protocol Stack Comparison
+
+
+
+
+
+Enger                     Expires June 10, 2027                 [Page 5]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+3.2.  Swarm Handshake and Channel Multiplexing
+
+   During connection establishment or stream initialization, WIQC
+   endpoints exchange swarm capabilities derived from [RFC7574] and
+   [BEP52], extended with geolocation capability negotiation:
+
+   1.  Swarm Metadata Negotiation: Endpoints negotiate the Swarm
+       Identifier (Option Code 2), Content Integrity Protection Method
+       (Option Code 3), Merkle Hash Tree Function (Option Code 4, fixed
+       to SHA-256, code 0x02), Chunk Addressing Method (Option Code 6,
+       defaulting to 64-bit bins, code 0x03), Live Discard Window
+       (Option Code 7) as defined in [RFC7574], and the Geolocation
+       Capability and GeoTag descriptor (Option Code 8, GEO_CAPABILITY)
+       defined in Section 4.2 of this document.
+
+   2.  Anti-Amplification Rule: In accordance with [RFC7574] and
+       [RFC9000], an initiating peer's first flight MUST NOT contain
+       heavy payloads (such as DATA or WIQC_SIGNED_INTEGRITY frames)
+       prior to address validation via channel ID echoing or QUIC
+       PATH_RESPONSE verification.  The compact 4-byte GeoTag in Option
+       Code 8 MAY be included in the handshake once the peer opts into
+       geolocation signaling.
+
+   3.  Backward Compatibility with Non-Geo Peers: If a remote WIQC
+       endpoint omits Option Code 8 (GEO_CAPABILITY) or advertises the
+       privacy-anonymized flag, the local endpoint MUST still permit
+       swarm participation and MUST classify that peer into Priority C
+       (Baseline) until optional RTT-only locality scoring is
+       established.
+
+3.3.  Cryptographic Integrity: Static and Live Torrent Modes
+
+   Because HTTP/4 peers receive byte ranges and real-time media frames
+   from untrusted swarm participants across all geographic tiers,
+   transport-level TLS 1.3 encryption [RFC9846] only protects the hop-
+   by-hop channel.  End-to-end content integrity MUST be verified at the
+   block or object level before data is passed to the HTTP/4 application
+   or forwarded to other peers:
+
+   o  Static Content Mode (BEP 52 Merkle Mode): Content is divided into
+      16 KiB leaf blocks hashed with SHA-256 into a binary Merkle tree
+      [BEP52].  Peers exchange standard peer wire protocol messages (IDs
+      21, 22, and 23 for hash request, hashes, and hash reject) to fetch
+      missing uncle hashes required to verify a 16 KiB block immediately
+      upon arrival.  Corrupt blocks are discarded immediately, and the
+      offending peer is isolated.
+
+
+
+
+
+Enger                     Expires June 10, 2027                 [Page 6]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   o  Decentralized Real-Time Streaming Mode (Unified Merkle Tree Mode):
+      Since the total stream length is unknown ahead of time in live
+      streaming, WIQC utilizes Content Integrity Protection Method 3
+      (Unified Merkle Tree) from [RFC7574].  As the publisher generates
+      new groups of real-time chunks, it computes the binary subtree
+      root (the munro hash) covering the newly generated bin range,
+      signs the munro hash using its private key, and distributes
+      WIQC_SIGNED_INTEGRITY and WIQC_INTEGRITY frames across the swarm.
+      Receiving peers verify each chunk against its munro branch before
+      playback and immediately re-seed verified chunks to downstream
+      peers, prioritizing Priority A and Priority B neighbors.
+
+4.  Geolocation-Aware Swarm Prioritization (Priority Matching A > B > C)
+
+4.1.  Three-Tier Geolocation Share Swarm Topology
+
+   To maximize local bandwidth utilization, minimize cross-border
+   egress, and reduce playback latency for real-time streams, WIQC
+   partitions each peer's active neighbor table into three ordered
+   geolocation share swarms governed by the Priority Matching invariant
+   A > B > C:
+
+   +------------+--------------+-----------------+--------+------------+
+   | Tier       | Geographic   | Example Pair    | Target | Default    |
+   |            | Scope        |                 | RTT    | Upload     |
+   |            |              |                 |        | Share      |
+   +------------+--------------+-----------------+--------+------------+
+   | A1 (Local) | Same City /  | DE1 (Berlin)    | < 10   | 45% (A1+A2 |
+   |            | Metro Region | <-> DE2         | ms     | = 70%)     |
+   |            |              | (Berlin)        |        |            |
+   |            |              |                 |        |            |
+   | A2         | Same Country | DE1             | 10 -   | 25% (A1+A2 |
+   | (Domestic) | (Diff. City) | (Brandenburg)   | 25 ms  | = 70%)     |
+   |            |              | <-> DE2         |        |            |
+   |            |              | (Munich)        |        |            |
+   |            |              |                 |        |            |
+   | B          | Diff.        | DE2 (Germany)   | 20 -   | 20%        |
+   | (Regional) | Country,     | <-> EN1 (UK)    | 60 ms  |            |
+   |            | Same         |                 |        |            |
+   |            | Continent    |                 |        |            |
+   |            |              |                 |        |            |
+   | C (Global) | Diff.        | DE1 (Germany)   | > 80   | 10% (min   |
+   |            | Country,     | <-> USA (New    | ms     | reserve)   |
+   |            | Other        | York)           |        |            |
+   |            | Continent    |                 |        |            |
+   +------------+--------------+-----------------+--------+------------+
+
+           Table 1: WIQC Geolocation Share Swarm Priority Tiers
+
+
+
+Enger                     Expires June 10, 2027                 [Page 7]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   Priority A combines two tightly coupled domestic sub-tiers: A1 (same
+   city or metropolitan region bucket) and A2 (same country, different
+   city).  When both A1 and A2 peers are present, A1 peers receive
+   strictly higher scheduling preference than A2 peers (A1 > A2 > B >
+   C).  If no peers exist in a given tier, that tier's unused upload and
+   request capacity MUST dynamically spill over to the next highest
+   populated tier so that available link capacity is never wasted.
+
+   Figure 2 illustrates the three-tier Priority Matching (A > B > C)
+   swarm topology and intercontinental-to-domestic fan-out:
+
+                     Priority Matching: A > B > C
+                   (A1: City > A2: Country > B > C)
+
+     +-------------------+  Prio A (70% Share)  +-------------------+
+     |     Peer DE1      |<====================>|     Peer DE2      |
+     |  (Same City A1 /  |   Low-Latency Mesh   |  (Same City A1 /  |
+     |  Same Country A2) |      (< 25 ms)       |  Same Country A2) |
+     +-------------------+                      +-------------------+
+               ^                                          ^
+               | Prio C (10% Reserve)                     | Prio B
+               | Intercontinental Trunk                   | (20% Share)
+               | (> 80 ms)                                | Same Cont.
+               v                                          v
+     +-------------------+                      +-------------------+
+     |     Peer USA      |                      |     Peer EN1      |
+     | (Other Continent) |                      | (Regional Neighbor|
+     |  Origin / Bridge  |                      |   e.g., Europe)   |
+     +-------------------+                      +-------------------+
+
+   Figure 2: WIQC Three-Tier Geolocation Priority Matching Topology (A >
+                                  B > C)
+
+   In a typical global live broadcast originating in North America (Peer
+   USA), only a small number of bridge connections traverse the Priority
+   C intercontinental trunk into Europe (Peer DE1).  Once chunks are
+   cryptographically verified against their Unified Merkle Tree munro
+   hash at Peer DE1, high-priority domestic fan-out immediately takes
+   over across Priority A links (Peer DE1 <-> Peer DE2) and regional
+   neighbor links across Priority B (Peer DE2 <-> Peer EN1), eliminating
+   redundant long-haul downloads.
+
+4.2.  Compact 32-Bit GeoTag Wire Format and Option Code 8
+
+   To avoid bloated geolocation headers on every datagram or peer
+   exchange record, WIQC encodes peer locality in a fixed-width 32-bit
+   (4-byte) unsigned integer called a GeoTag, transmitted in Handshake
+
+
+
+
+Enger                     Expires June 10, 2027                 [Page 8]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   Option Code 8 (GEO_CAPABILITY), in WIQC_GEO_ANNOUNCE frames, and
+   optionally in extended WIQC_PEX peer entries.
+
+   Figure 3 specifies the bit-level wire layout of the 32-bit GeoTag in
+   network byte order (most-significant bit 0 first):
+
+    0                   1                   2                   3
+    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |Cont |      Country (10b)      |   Region/City (12b)   | Flags |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |<3b> |<--------- 10b --------->|<-------- 12b -------->|< 7b ->|
+
+                 Figure 3: WIQC 32-Bit GeoTag Wire Layout
+
+   The fields of the 32-bit GeoTag are defined as follows:
+
+   o  Cont (3 bits, bits 0..2): Continent identifier encoding major
+      geographic regions: 0b000 = Unspecified/Anonymous, 0b001 = Europe
+      (EU), 0b010 = North America (NA), 0b011 = South America (SA),
+      0b100 = Asia (AS), 0b101 = Africa (AF), 0b110 = Oceania (OC),
+      0b111 = Antarctica/Global Relay (AQ/ANY).
+
+   o  Country (10 bits, bits 3..12): The ISO 3166-1 numeric-3 country
+      code [ISO3166-1] (values 001..999; 0 = Unspecified).  For example,
+      Germany (DE) is encoded as 276 (0x114), the United Kingdom (GB) as
+      826 (0x33A), and the United States (US) as 840 (0x348).
+
+   o  Region/City (12 bits, bits 13..24): A coarse regional or
+      metropolitan area bucket (4,095 buckets per country; 0 = country-
+      level only).  Implementations derive this value from a
+      deterministic 12-bit prefix of an H3 resolution-4 hexagonal cell
+      or Geohash-4 grid square (approximately 20-40 km radius),
+      providing sufficient accuracy for Tier A1 matching without
+      exposing street-level location.
+
+   o  Flags (7 bits, bits 25..31): Bit 25 (PRIV_MASK): when set to 1,
+      indicates the peer masks its Region/City field to 0 (country-only
+      matching, capping proximity at Tier A2).  Bit 26 (BRIDGE_CAP):
+      when set to 1, indicates the peer volunteers as an
+      intercontinental Priority C bridge seeder.  Bit 27 (RTT_VERIFIED):
+      informational bit set in PEX referrals when the referring peer has
+      verified this endpoint's RTT against its GeoTag.  Bits 28..31 are
+      reserved and MUST be set to zero on transmission and ignored on
+      receipt.
+
+   Given two GeoTags G_local and G_remote, the deterministic tier
+   classification function Tier(G_local, G_remote) evaluates as follows:
+
+
+
+Enger                     Expires June 10, 2027                 [Page 9]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   1.  If G_local.Cont == 0 OR G_remote.Cont == 0, return Tier C.
+
+   2.  If G_local.Cont != G_remote.Cont, return Tier C.
+
+   3.  If G_local.Country != G_remote.Country, return Tier B.
+
+   4.  If G_local.Region != 0 AND G_remote.Region != 0 AND
+       G_local.Region == G_remote.Region, return Tier A1.
+
+   5.  Otherwise (same country, different or masked city), return Tier
+       A2.
+
+4.3.  Geolocation-Aware Peer Exchange (PEX) and Swarm Balancing
+
+   When a WIQC endpoint responds to a WIQC_PEX request (Frame Type
+   0x4104), it SHOULD return a stratified peer sample tailored to the
+   requesting peer's declared GeoTag rather than a uniform random
+   sample.  The recommended PEX response composition is:
+
+   o  60% Tier A peers (preferring A1 same-city peers first, then A2
+      same-country peers).
+
+   o  25% Tier B peers (same-continent regional neighbors for resilience
+      against domestic ISP congestion or local outages).
+
+   o  15% Tier C peers (intercontinental peers, preferring those with
+      BRIDGE_CAP=1, to prevent swarm partitioning into isolated
+      continental islands).
+
+   Maintaining at least 10-15% cross-tier connectivity (Priority B and
+   Priority C) is REQUIRED to prevent topological balkanization: if a
+   domestic Tier A swarm loses its last active bridge to the origin
+   continent, the retained Tier B and Tier C peers ensure rapid failover
+   without interrupting live playback.
+
+5.  Real-Time Streaming and Swarm Scheduling in HTTP/4
+
+5.1.  Media Data Model Mapping
+
+   To achieve sub-second real-time latency across a decentralized
+   torrent swarm, HTTP/4 adopts the hierarchical data model of
+   [I-D.ietf-moq-transport]:
+
+   o  Track: Identified by a tuple of Track Namespace (bound to the
+      HTTP/4 :authority and :path pseudo-headers) and Track Name (e.g.,
+      video bitrate variant, audio channel, or catalog track).
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 10]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   o  Group: A temporally bounded collection of objects starting at an
+      independent synchronization point (such as an IDR keyframe),
+      directly aligned with a WIQC Unified Merkle Tree munro subtree.
+
+   o  Subgroup: A subset of objects within a Group sharing a common
+      priority and dependency chain.  Each Subgroup MUST be mapped to
+      exactly one unidirectional WIQC stream.  If packet loss occurs on
+      a lower-priority enhancement layer Subgroup, higher-priority base
+      layer Subgroups proceed without head-of-line blocking.
+
+   o  Object: The smallest addressable media unit (e.g., a single
+      encoded video frame or Low Overhead Container (LOC) payload).
+
+5.2.  Geo-Weighted Hybrid EDF and Rarest-First Scheduling
+
+   Traditional torrent protocols rely purely on Rarest-First piece
+   selection, which maximizes swarm diversity but ignores playback
+   deadlines and physical topology.  Conversely, purely sequential
+   fetching causes swarm starvation.  WIQC endpoints implementing HTTP/4
+   real-time streaming MUST implement a geo-weighted dual-zone sliding
+   window scheduler within the negotiated Live Discard Window [RFC7574],
+   extending HTTP priority signaling [RFC9218]:
+
+   1.  Emergency Priority Zone (Geo-EDF Zone): For chunks whose playback
+       deadline falls within a configurable threshold (default < 150
+       ms), the peer requests missing Subgroups strictly in Earliest
+       Deadline First (EDF) order from unchoked peers ranked by a
+       composite peer score S_peer = (W_tier * R_avail) /
+       max(smoothed_rtt_ms, 1), where W_tier is the geolocation priority
+       multiplier (default: W_A1 = 4.0, W_A2 = 3.0, W_B = 1.5, W_C =
+       1.0) and R_avail is the peer's estimated available throughput.
+       This guarantees that verified Priority A peers are queried first
+       for urgent frames while automatically falling back to Priority B
+       or C if local peers lack the chunk or experience transient
+       congestion.
+
+   2.  Swarm Health Zone (Geo-Stratified Rarest-First Zone): For chunks
+       further ahead in the Live Discard Window, the peer uses remaining
+       bandwidth to fetch the rarest chunks announced via WIQC_HAVE
+       frames.  Peers MUST prioritize pulling rare chunks from Tier A
+       and Tier B neighbors whenever available, invoking Tier C peers
+       primarily to ingest chunks that have zero availability within the
+       local continent (intercontinental seed ingestion).
+
+   3.  Proportional Upload-Share Allocator (Priority Choking): When an
+       endpoint acts as a seeder/relay with finite upload capacity
+       U_max, it allocates unchoke slots and token-bucket pacing weights
+       across active requesting peers according to Priority Matching A >
+
+
+
+Enger                     Expires June 10, 2027                [Page 11]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+       B > C (default weights: 70% Tier A [45% A1 + 25% A2], 20% Tier B,
+       10% Tier C).  Any unconsumed bandwidth in a higher tier MUST be
+       redistributed immediately via work-conserving deficit round-robin
+       to lower tiers.  Optimistic unchoking MUST periodically probe at
+       least one peer from Tier B or Tier C to maintain global swarm
+       health.
+
+   Figure 4 depicts the geo-weighted dual-zone sliding window scheduler,
+   upload-share allocator, and wire-level frame pipeline in WIQC:
+
+   |<---------------- Live Discard Window (RFC 7574) ----------------->|
+   +---------------------------------+---------------------------------+
+   |   Emergency Zone (< 150 ms)     |       Swarm Health Zone         |
+   |   Scheduler: Geo-Weighted EDF   |   Scheduler: Geo Rarest-First   |
+   |   Order: A1 > A2 > B > C + RTT  |   Local First, Tier C Ingestion |
+   +---------------------------------+---------------------------------+
+                   |                                   |
+                   v                                   v
+   +-------------------------------------------------------------------+
+   |  Upload Share Allocator (Work-Conserving Priority Choking)        |
+   |  [ Tier A (A1/A2): 70% ] | [ Tier B: 20% ] | [ Tier C: 10% min ]  |
+   +-------------------------------------------------------------------+
+                                     |
+                                     v
+   +-------------------------------------------------------------------+
+   | WIQC Subgroup Stream (0x40): [MOQT Object] + [WIQC_INTEGRITY]     |
+   | WIQC Swarm Control   (0x41): [WIQC_HAVE] + [WIQC_GEO_ANNOUNCE] +  |
+   |                              [WIQC_SIGNED_INTEGRITY] + [WIQC_PEX] |
+   +-------------------------------------------------------------------+
+
+     Figure 4: WIQC Geo-Weighted Dual-Zone Scheduler and Upload Share
+                                 Pipeline
+
+5.3.  Optional Application-Layer Semantic Adaptation Across Geo-Swarms
+
+   In heterogeneous global deployments, content ingested across a
+   Priority C intercontinental trunk (for example, a technical stream
+   originating from a US researcher) may need to be adapted into
+   distinct localized languages, registers, or accessibility profiles
+   when fanned out inside a domestic Priority A swarm (for example,
+   between a university student peer and a household peer in Germany).
+   To support such workflows without breaking transport-layer Merkle
+   verification, HTTP/4 over WIQC defines a strict separation between
+   the Transport Integrity Plane and an OPTIONAL Application-Layer
+   Semantic Adaptation Plane (such as the Cerial Semantic Process
+   Architecture, modeled as S = (P, M, I), separating syntactic
+   representation P, invariant semantic meaning M, and controlled local
+   interaction profile I):
+
+
+
+Enger                     Expires June 10, 2027                [Page 12]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   o  Canonical Track Integrity: A WIQC peer MUST NEVER mutate raw bytes
+      within an existing Swarm ID and re-advertise them under the
+      original Swarm ID, as doing so will deterministically fail SHA-256
+      Merkle leaf and munro signature checks.
+
+   o  Derived Local Sub-Swarms: When an edge peer performs local
+      demographic, linguistic, or register transformation (e.g., via a
+      stateless, privacy-preserving adaptation API operating locally on
+      the peer), it MAY publish the transformed output as a separate
+      derived Track or companion metadata Subgroup bearing its own Swarm
+      ID or publisher signature, referencing the canonical source Swarm
+      ID via an HTTP/4 Link header or catalog entry.
+
+   o  Zero-Leakage Local Processing (Z-Violation Conformity): Any
+      optional adaptation module attached to a WIQC endpoint SHOULD
+      execute ephemerally in local volatile memory without transmitting
+      end-user personally identifiable information (PII) or behavioral
+      profiles back to upstream Tier C peers or origin servers.
+
+   Figure 5 illustrates an optional multi-tier relay flow combining WIQC
+   Priority Matching (C -> A) with local edge semantic adaptation:
+
+     +---------------------------+
+     |  Peer 3: Origin (USA)     |  Canonical Track (Swarm ID: S_orig)
+     |  Dense Technical Stream   |  Signed Unified Merkle Tree (RFC7574)
+     +---------------------------+
+                   |
+                   |  Priority C: Intercontinental Trunk (1x Ingest)
+                   v
+     +---------------------------+
+     |  Peer 1: Edge Node (DE1)  |  1. Verify Merkle proof on S_orig
+     |  (e.g., German Student)   |  2. Local Edge Adaptation S=(P,M,I)
+     +---------------------------+     (Optional, Stateless, No PII)
+                   |
+                   |  Priority A: Domestic Proximity Swarm (DE1 <-> DE2)
+                   |  (Canonical S_orig + Optional Derived S_local)
+                   v
+     +---------------------------+
+     |  Peer 2: Local Node (DE2) |  Receives Verified Sub-25ms Stream
+     |  (e.g., German Household) |  Zero Intercontinental Overhead
+     +---------------------------+
+
+       Figure 5: Optional Cross-Tier Relay with Local Edge Semantic
+                                Adaptation
+
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 13]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+6.  Expressing HTTP Semantics over WIQC
+
+6.1.  HTTP/4 Stream Mapping
+
+   HTTP/4 preserves the stream categories of [RFC9114] while introducing
+   swarm-specific stream types:
+
+   +--------+----------+----------------+------------------------------+
+   | Stream | Stream   | Directionality | Purpose in HTTP/4 over WIQC  |
+   | Type   | Name     |                |                              |
+   | ID     |          |                |                              |
+   +--------+----------+----------------+------------------------------+
+   | 0x00   | Control  | Unidirectional | Carries SETTINGS, GOAWAY,    |
+   |        | Stream   | (pair)         | MAX_PUSH_ID, and swarm       |
+   |        |          |                | capabilities.                |
+   |        |          |                |                              |
+   | 0x01   | Push     | Unidirectional | Server- or peer-initiated    |
+   |        | Stream   |                | push of promised HTTP/4      |
+   |        |          |                | representations.             |
+   |        |          |                |                              |
+   | 0x02   | QPACK    | Unidirectional | Dynamic header table         |
+   |        | Encoder  |                | insertions per [RFC9204].    |
+   |        |          |                |                              |
+   | 0x03   | QPACK    | Unidirectional | Header table acknowledgments |
+   |        | Decoder  |                | and stream cancellations per |
+   |        |          |                | [RFC9204].                   |
+   |        |          |                |                              |
+   | 0x40   | WIQC     | Unidirectional | Carries a single real-time   |
+   |        | Swarm    |                | media Subgroup alongside its |
+   |        | Subgroup |                | Merkle INTEGRITY proof.      |
+   |        |          |                |                              |
+   | 0x41   | WIQC     | Bidirectional  | Exchanges HAVE, REQUEST,     |
+   |        | Swarm    |                | CANCEL, CHOKE, UNCHOKE,      |
+   |        | Control  |                | GEO_ANNOUNCE, PEX, and       |
+   |        |          |                | SIGNED_INTEGRITY frames.     |
+   +--------+----------+----------------+------------------------------+
+
+                  Table 2: HTTP/4 over WIQC Stream Types
+
+6.2.  HTTP/4 Frame Layout and Extensions
+
+   All HTTP/4 frames follow the variable-length integer framing layout
+   of Section 7.1 of [RFC9114]: Type (i), Length (i), and Frame Payload
+   (..).  In addition to DATA (0x00), HEADERS (0x01), CANCEL_PUSH
+   (0x03), SETTINGS (0x04), PUSH_PROMISE (0x05), GOAWAY (0x07), and
+   MAX_PUSH_ID (0x0d), HTTP/4 defines the following WIQC swarm frames:
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 14]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   +--------+-----------------------+-----------+----------------------+
+   | Frame  | Frame Name            | Permitted | Description          |
+   | Type   |                       | Streams   |                      |
+   +--------+-----------------------+-----------+----------------------+
+   | 0x4101 | WIQC_HAVE             | WIQC      | Announces possession |
+   |        |                       | Swarm     | of verified 64-bit   |
+   |        |                       | Control   | bin ranges           |
+   |        |                       |           | [RFC7574].           |
+   |        |                       |           |                      |
+   | 0x4102 | WIQC_INTEGRITY        | WIQC      | Carries uncle hashes |
+   |        |                       | Swarm     | or Merkle branch     |
+   |        |                       | Subgroup  | proofs [RFC7574]     |
+   |        |                       | / Control | [BEP52].             |
+   |        |                       |           |                      |
+   | 0x4103 | WIQC_SIGNED_INTEGRITY | WIQC      | Carries publisher-   |
+   |        |                       | Swarm     | signed munro root    |
+   |        |                       | Subgroup  | hashes for live      |
+   |        |                       | / Control | streaming [RFC7574]. |
+   |        |                       |           |                      |
+   | 0x4104 | WIQC_PEX              | Control / | Geo-aware Peer       |
+   |        |                       | WIQC      | Exchange (PEX_RESv4, |
+   |        |                       | Swarm     | PEX_RESv6, PEX_REQ)  |
+   |        |                       | Control   | with optional 32-bit |
+   |        |                       |           | GeoTags [RFC7574].   |
+   |        |                       |           |                      |
+   | 0x4105 | WIQC_GEO_ANNOUNCE     | Control / | Advertises or        |
+   |        |                       | WIQC      | updates the sender's |
+   |        |                       | Swarm     | 32-bit GeoTag, Tier  |
+   |        |                       | Control   | preference weights,  |
+   |        |                       |           | and connection-      |
+   |        |                       |           | migration locality   |
+   |        |                       |           | updates.             |
+   +--------+-----------------------+-----------+----------------------+
+
+                Table 3: HTTP/4 WIQC Extension Frame Types
+
+   The payload of the WIQC_GEO_ANNOUNCE frame (0x4105) consists of:
+
+   WIQC_GEO_ANNOUNCE Frame {
+     Type (i) = 0x4105,
+     Length (i),
+     GeoTag (32),
+     Priority Share Weights (24),   // A_pct (8), B_pct (8), C_pct (8)
+     Sequence Number (i),           // Monotonic update counter
+     [ Geo-Proof Token (..) ],      // Optional signed edge attestation
+   }
+
+             Figure 6: WIQC_GEO_ANNOUNCE Frame Payload Format
+
+
+
+Enger                     Expires June 10, 2027                [Page 15]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   Endpoints MUST ignore WIQC_GEO_ANNOUNCE frames whose Sequence Number
+   is less than or equal to a previously processed frame from the same
+   peer to prevent reordered state rollbacks.  Upon QUIC connection
+   migration (e.g., transitioning between Wi-Fi and cellular networks or
+   roaming across borders), an endpoint SHOULD transmit a fresh
+   WIQC_GEO_ANNOUNCE frame with an incremented Sequence Number so peers
+   can re-evaluate its tier classification and RTT Sanity Bound.
+
+6.3.  HTTP Header Fields for Swarm Integrity, Geolocation, and Origin
+      Authentication
+
+   When initiating a request or responding over HTTP/4, endpoints
+   combine standard HTTP integrity and signature headers with WIQC swarm
+   and geolocation metadata:
+
+   1.  Representation Digest (Repr-Digest and Content-Digest): In
+       accordance with [RFC9530], static HTTP/4 responses MUST include a
+       Repr-Digest header encoding the SHA-256 root hash, accompanied by
+       a Swarm-Root dictionary field carrying the BEP 52 pieces root.
+
+   2.  Origin Message Signatures (Signature-Input and Signature):
+       Because HTTP/4 responses may be assembled from multiple untrusted
+       peers across Tiers A, B, and C, the origin server signs the
+       response metadata (@status, content-type, repr-digest, and wiqc-
+       swarm-id) using [RFC9421].  Any peer in the swarm can forward the
+       signed header block, and any receiving client can
+       cryptographically verify that the metadata originated from the
+       authoritative publisher.
+
+   3.  Swarm and Geolocation Metadata (WIQC-Swarm-Info): The WIQC-Swarm-
+       Info header carries the Swarm ID, integrity mode, window
+       parameters, and optional geolocation priority policy (geo-prio
+       and geo-tag) as formally defined in Section 8.  Publishers MAY
+       specify "geo-prio=a-b-c" to signal recommended geolocation-aware
+       swarming or "geo-prio=off" for privacy-sensitive swarms where
+       geographic clustering MUST be disabled.
+
+   4.  Alternative Service and Discovery: Transition from unicast HTTP/3
+       [RFC7838] or DNS resolution via SVCB/HTTPS records [RFC9460] to
+       HTTP/4 swarms is accomplished by advertising "h4" ALPN endpoints.
+
+   5.  HTTP Datagrams and Capsule Protocol: Ultra-low-latency unreliable
+       media objects MAY be transmitted via QUIC DATAGRAM frames
+       [RFC9221] associated with an HTTP/4 request stream, or
+       encapsulated via the DATAGRAM Capsule (0x00) per [RFC9297] when
+       traversing HTTP intermediaries.
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 16]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+7.  Decentralized Peer Authentication and NAT Traversal
+
+7.1.  Mutual TLS 1.3 with Self-Signed Peer Identity
+
+   In a decentralized torrent swarm, peers typically lack domain names
+   and cannot obtain certificates from commercial PKIX Certificate
+   Authorities (CAs).  Therefore, WIQC mandates mutual authentication
+   over TLS 1.3 [RFC9846] using the libp2p TLS handshake mechanism
+   [LIBP2P-TLS]:
+
+   o  Both dialing and listening WIQC endpoints MUST present a single
+      self-signed X.509 certificate during the TLS 1.3 handshake (chains
+      longer than one certificate MUST cause connection termination).
+
+   o  The certificate MUST include the libp2p Public Key Extension
+      identified by Object Identifier (OID) 1.3.6.1.4.1.53594.1.1.
+
+   o  The extension contains an ASN.1-encoded SignedKey structure
+      holding the peer's public host key (e.g., Ed25519) and a
+      cryptographic signature over the concatenation of the ASCII string
+      "libp2p-tls-handshake:" and the DER-encoded SubjectPublicKeyInfo
+      of the ephemeral certificate key.
+
+   o  For browser-based HTTP/4 endpoints operating over WebTransport,
+      where the browser enforces CA checks or certificate pinning,
+      endpoints MAY authenticate peers by embedding the certificate hash
+      (certhash) in the peer advertisement and performing an in-band
+      cryptographic binding handshake on the first stream.
+
+7.2.  Native WIQC NAT Traversal
+
+   To enable direct peer-to-peer streaming between home and mobile nodes
+   behind NATs without relying on external ICE/STUN/TURN stacks, WIQC
+   incorporates the native QUIC NAT traversal extension
+   [I-D.seemann-quic-nat-traversal]:
+
+   o  Well-connected relay or seed peers inform joining peers of their
+      external UDP socket address using the OBSERVED_ADDRESS frame.
+
+   o  Peers advertise candidate addresses over existing swarm
+      connections using ADD_ADDRESS (0x3d7e90..0x3d7e91) and
+      REMOVE_ADDRESS (0x3d7e94) frames, and coordinate simultaneous UDP
+      hole punching via PUNCH_ME_NOW (0x3d7e92..0x3d7e93) or grant-based
+      PUNCH_REQUEST frames followed by standard PATH_CHALLENGE and
+      PATH_RESPONSE validation [RFC9000].
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 17]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   o  When selecting NAT-traversal relays, a WIQC endpoint SHOULD prefer
+      Priority A or Priority B relay peers to keep hole-punching
+      coordination signaling within low-latency regional paths.
+
+8.  Formal Syntax (ABNF)
+
+   The following Augmented Backus-Naur Form (ABNF) grammar [RFC5234]
+   defines the syntax of the extended WIQC-Swarm-Info HTTP header field,
+   geolocation tier parameters, and the h4 Alternative Service discovery
+   tokens:
+
+   WIQC-Swarm-Info = "swarm-id=" byte-sequence ";"
+                     "mode=" ( "merkle-v2" / "unified-live" )
+                     [ ";window=" 1*DIGIT ]
+                     [ ";chunk-addr=" ( "bin32" / "bin64" ) ]
+                     [ ";geo-prio=" geo-prio-mode ]
+                     [ ";geo-tag=" geo-tag-hex ]
+                     [ ";geo-weights=" geo-weight-spec ]
+
+   geo-prio-mode   = "a-b-c" / "rtt-only" / "off"
+   geo-tag-hex     = 8HEXDIG ; 32-bit GeoTag in hexadecimal
+   geo-weight-spec = 1*3DIGIT "-" 1*3DIGIT "-" 1*3DIGIT
+                     ; Percentage split A-B-C summing to 100
+
+   byte-sequence   = ":" *( BASE64CHAR ) ":"
+   BASE64CHAR      = ALPHA / DIGIT / "+" / "/" / "="
+
+   h4-alpn-id      = %x68.34 ; "h4" in ASCII
+   wiqc-alpn-id    = %x77.69.71.63 ; "wiqc" in ASCII
+
+   Figure 7: ABNF Grammar for WIQC-Swarm-Info and Geolocation Parameters
+
+   An example HTTP/4 response header enabling three-tier geolocation
+   swarming with a 70/20/10 Priority A/B/C share split for a German peer
+   (Cont=EU [0b001], Country=DE [276], Region=0x4A1, Flags=BRIDGE_CAP
+   [0b0100000], yielding GeoTag 0x28A250A0) is shown below (line breaks
+   are inserted solely for display readability):
+
+   WIQC-Swarm-Info:
+     swarm-id=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:;
+     mode=unified-live;window=5000;chunk-addr=bin64;
+     geo-prio=a-b-c;geo-tag=28A250A0;geo-weights=70-20-10
+
+   Figure 8: Example WIQC-Swarm-Info Header with Geolocation Parameters
+
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 18]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+9.  Security Considerations
+
+   This section analyzes the threat model of HTTP/4 over WIQC, including
+   geolocation-specific attack surfaces and privacy risks, in accordance
+   with [RFC3552].
+
+9.1.  Stream Pollution Attacks in Decentralized Swarms
+
+   In peer-to-peer live streaming, a malicious peer with high upload
+   bandwidth can inject corrupted chunks ("pollution attack") to degrade
+   playback across the swarm.  WIQC mitigates this by enforcing
+   mandatory cryptographic verification before forwarding: every 16 KiB
+   block in static mode is verified against the SHA-256 Merkle root
+   [BEP52], and every live chunk in Unified Merkle Tree mode is verified
+   against a publisher-signed munro hash [RFC7574].  Merkle-tree
+   chaining keeps cryptographic verification bandwidth overhead around
+   5% (as evaluated under 128-bit MD5 and 1024-bit RSA reference
+   parameters) while enabling deterministic identification and immediate
+   banning of polluting peers.
+
+9.2.  Geolocation Spoofing, Sybil Clustering, and RTT Sanity Bounds
+
+   Because Priority A peers receive preferential upload shares (default
+   70%), a remote attacker or free-riding leecher may forge a local
+   GeoTag to claim Tier A1 or Tier A2 membership and siphon bandwidth
+   away from genuinely local peers, or execute a localized eclipse
+   attack against a regional sub-swarm.  WIQC mandates three layered
+   countermeasures:
+
+   1.  RTT Sanity Bound Verification: Every WIQC endpoint continuously
+       measures each peer's QUIC minimum round-trip time (min_rtt)
+       during the TLS 1.3 handshake and subsequent PATH_CHALLENGE /
+       PATH_RESPONSE probes [RFC9000].  Because fiber-optic propagation
+       imposes an immutable physical lower bound (roughly 10 ms RTT per
+       1,000 km), a peer claiming Tier A1 (same city) whose sustained
+       min_rtt exceeds the A1 threshold (default 25 ms) MUST be
+       automatically demoted to Tier A2, B, or C corresponding to its
+       empirical RTT bracket.  Similarly, a peer claiming Tier A2 (same
+       country) with sustained min_rtt exceeding 65 ms or Tier B (same
+       continent) exceeding 120 ms MUST be demoted to Priority C and
+       have its RTT_VERIFIED flag cleared.
+
+   2.  Multi-Vantage Cross-Check (Optional Geo-Proof): For high-value
+       live broadcasts, endpoints MAY verify optional short-lived Geo-
+       Proof tokens issued by geographically distributed landmark relays
+       or regional IXP bootstrap nodes using standard Ed25519
+       signatures.
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 19]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   3.  Subnet and AS Diversity Caps: To mitigate Sybil eclipse attacks
+       within a Priority A1/A2 bucket, endpoints MUST cap the fraction
+       of active Priority A slots allocated to any single /24 IPv4
+       prefix, /48 IPv6 prefix, or Autonomous System (AS) unless the
+       peer is explicitly operating inside a trusted private enterprise
+       LAN.
+
+9.3.  Geolocation Privacy Considerations
+
+   Advertising fine-grained location data in a public peer-to-peer swarm
+   could enable passive surveillance, user tracking, or correlation of
+   peer identities across sessions.  WIQC enforces privacy by design
+   through the following normative requirements:
+
+   o  Coarse Granularity Only: The 32-bit GeoTag MUST NOT carry GPS
+      coordinates, street addresses, or sub-20 km precision cells.  The
+      Region/City field represents a coarse metropolitan bucket of at
+      least 20-40 km radius.
+
+   o  Mandatory Opt-Out and Privacy Masking: Endpoints MUST support
+      user-configurable privacy levels: (a) full coarse GeoTag (A1/A2/B/
+      C), (b) country-only mode setting PRIV_MASK=1 and Region/City=0
+      (limiting exposure to country level, Tier A2/B/C), and (c) full
+      geolocation opt-out setting GeoTag=0x00000000 (participating via
+      Priority C and pure RTT scheduling without disclosing locality).
+
+   o  Swarm-Level Disable Switch: Publishers serving sensitive or
+      censorship-resistant content MAY advertise "geo-prio=off" in WIQC-
+      Swarm-Info, instructing compliant peers to disable GeoTag
+      advertisements and rely exclusively on anonymized peer selection.
+
+   o  No Long-Term Telemetry Retention: Peers MUST treat remote GeoTags
+      as ephemeral routing hints held solely in volatile connection
+      state and MUST NOT persist peer-ID-to-location mappings across
+      sessions.
+
+9.4.  Reflection and Amplification Attacks
+
+   Because WIQC operates over UDP, unverified source IP addresses pose a
+   reflection amplification risk.  Endpoints MUST enforce the anti-
+   amplification limits of [RFC9000] and MUST echo the peer's randomly
+   chosen Channel ID per Section 12.1 of [RFC7574] before transmitting
+   heavy payloads such as DATA or WIQC_SIGNED_INTEGRITY messages.
+
+
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 20]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+9.5.  Compression Side Channels and Replay Risks
+
+   When using QPACK [RFC9204] in HTTP/4, endpoints MUST NOT compress
+   sensitive authentication tokens alongside attacker-controlled data
+   within the same dynamic table context (Section 10.6 of [RFC9114]).
+   Furthermore, 0-RTT swarm requests MUST only be used for idempotent
+   operations (such as subscribing to public live tracks) to prevent
+   replay attacks.
+
+10.  IANA Considerations
+
+10.1.  ALPN Protocol ID Registration
+
+   This document requests IANA to register the following Application-
+   Layer Protocol Negotiation (ALPN) IDs in the "TLS Application-Layer
+   Protocol Negotiation (ALPN) Protocol IDs" registry:
+
+   o  Protocol: HTTP/4 over WIQC
+
+   o  Identification Sequence: 0x68 0x34 ("h4")
+
+   o  Reference: This document
+
+   o  Protocol: Raw WIQC Swarm Transport
+
+   o  Identification Sequence: 0x77 0x69 0x71 0x63 ("wiqc")
+
+   o  Reference: This document
+
+10.2.  HTTP Header Field Registration
+
+   This document requests registration of the WIQC-Swarm-Info field in
+   the "Hypertext Transfer Protocol (HTTP) Field Name Registry" per
+   [RFC9110] with status experimental.
+
+10.3.  WIQC Extension Frame and Handshake Option Registrations
+
+   This document requests IANA to register the following experimental
+   HTTP/4 over WIQC frame types and PPSPP-derived handshake option
+   codes:
+
+   o  Frame Type 0x4101: WIQC_HAVE (Reference: This document)
+
+   o  Frame Type 0x4102: WIQC_INTEGRITY (Reference: This document)
+
+   o  Frame Type 0x4103: WIQC_SIGNED_INTEGRITY (Reference: This
+      document)
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 21]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   o  Frame Type 0x4104: WIQC_PEX (Reference: This document)
+
+   o  Frame Type 0x4105: WIQC_GEO_ANNOUNCE (Reference: This document)
+
+   o  WIQC Handshake Option Code 8: GEO_CAPABILITY (32-bit GeoTag;
+      Reference: This document)
+
+11.  References
+
+11.1.  Normative References
+
+   [BEP52]    Authors, B., "The BitTorrent Protocol Specification v2",
+              BEP 52, September 2020,
+              <https://www.bittorrent.org/beps/bep_0052.html>.
+
+   [ISO3166-1]
+              International Organization for Standardization, "Codes for
+              the representation of names of countries and their
+              subdivisions - Part 1: Country code", ISO 3166-1:2020,
+              August 2020, <https://www.iso.org/standard/72482.html>.
+
+   [RFC2119]  Bradner, S., "Key words for use in RFCs to Indicate
+              Requirement Levels", BCP 14, RFC 2119,
+              DOI 10.17487/RFC2119, March 1997,
+              <https://www.rfc-editor.org/info/rfc2119>.
+
+   [RFC5234]  Crocker, D., Ed. and P. Overell, "Augmented BNF for Syntax
+              Specifications: ABNF", STD 68, RFC 5234,
+              DOI 10.17487/RFC5234, January 2008,
+              <https://www.rfc-editor.org/info/rfc5234>.
+
+   [RFC7574]  Bakker, A., Petrocco, R., and V. Grishchenko, "Peer-to-
+              Peer Streaming Peer Protocol (PPSPP)", RFC 7574,
+              DOI 10.17487/RFC7574, July 2015,
+              <https://www.rfc-editor.org/info/rfc7574>.
+
+   [RFC7838]  Nottingham, M., McManus, P., and J. Reschke, "HTTP
+              Alternative Services", RFC 7838, DOI 10.17487/RFC7838,
+              April 2016, <https://www.rfc-editor.org/info/rfc7838>.
+
+   [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC
+              2119 Key Words", BCP 14, RFC 8174, DOI 10.17487/RFC8174,
+              May 2017, <https://www.rfc-editor.org/info/rfc8174>.
+
+   [RFC9000]  Iyengar, J., Ed. and M. Thomson, Ed., "QUIC: A UDP-Based
+              Multiplexed and Secure Transport", RFC 9000,
+              DOI 10.17487/RFC9000, May 2021,
+              <https://www.rfc-editor.org/info/rfc9000>.
+
+
+
+Enger                     Expires June 10, 2027                [Page 22]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   [RFC9110]  Fielding, R., Ed., Nottingham, M., Ed., and J. Reschke,
+              Ed., "HTTP Semantics", STD 97, RFC 9110,
+              DOI 10.17487/RFC9110, June 2022,
+              <https://www.rfc-editor.org/info/rfc9110>.
+
+   [RFC9114]  Bishop, M., Ed., "HTTP/3", RFC 9114, DOI 10.17487/RFC9114,
+              June 2022, <https://www.rfc-editor.org/info/rfc9114>.
+
+   [RFC9204]  Krasic, C., Bishop, M., and A. Frindell, Ed., "QPACK:
+              Field Compression for HTTP/3", RFC 9204,
+              DOI 10.17487/RFC9204, June 2022,
+              <https://www.rfc-editor.org/info/rfc9204>.
+
+   [RFC9218]  Oku, K. and L. Pardue, "Extensible Prioritization Scheme
+              for HTTP", RFC 9218, DOI 10.17487/RFC9218, June 2022,
+              <https://www.rfc-editor.org/info/rfc9218>.
+
+   [RFC9221]  Pauly, T., Kinnear, E., and D. Schinazi, "An Unreliable
+              Datagram Extension to QUIC", RFC 9221,
+              DOI 10.17487/RFC9221, March 2022,
+              <https://www.rfc-editor.org/info/rfc9221>.
+
+   [RFC9297]  Schinazi, D. and L. Pardue, "HTTP Datagrams and the
+              Capsule Protocol", RFC 9297, DOI 10.17487/RFC9297, August
+              2022, <https://www.rfc-editor.org/info/rfc9297>.
+
+   [RFC9421]  Backman, A., Ed., Richer, J., Ed., and M. Sporny, "HTTP
+              Message Signatures", RFC 9421, DOI 10.17487/RFC9421,
+              February 2024, <https://www.rfc-editor.org/info/rfc9421>.
+
+   [RFC9460]  Schwartz, B., Bishop, M., and E. Nygren, "Service Binding
+              and Parameter Specification via the DNS (SVCB and HTTPS
+              Resource Records)", RFC 9460, DOI 10.17487/RFC9460,
+              November 2023, <https://www.rfc-editor.org/info/rfc9460>.
+
+   [RFC9530]  Polli, R. and L. Pardue, "Digest Fields", RFC 9530,
+              DOI 10.17487/RFC9530, February 2024,
+              <https://www.rfc-editor.org/info/rfc9530>.
+
+   [RFC9846]  Rescorla, E., "The Transport Layer Security (TLS) Protocol
+              Version 1.3", RFC 9846, DOI 10.17487/RFC9846, July 2026,
+              <https://www.rfc-editor.org/info/rfc9846>.
+
+11.2.  Informative References
+
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 23]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   [I-D.ietf-moq-transport]
+              Nandakumar, S., Vasiliev, V., Swett, I., and A. Frindell,
+              "Media over QUIC Transport", draft-ietf-moq-transport-23
+              (work in progress), November 2026,
+              <https://datatracker.ietf.org/doc/html/draft-ietf-moq-
+              transport-23>.
+
+   [I-D.seemann-quic-nat-traversal]
+              Seemann, M. and E. Kinnear, "Using QUIC to traverse NATs",
+              draft-seemann-quic-nat-traversal-04 (work in progress),
+              November 2026, <https://datatracker.ietf.org/doc/html/
+              draft-seemann-quic-nat-traversal-04>.
+
+   [LIBP2P-TLS]
+              Protocol Labs, "libp2p TLS 1.3 Handshake Specification",
+              2024,
+              <https://github.com/libp2p/specs/blob/master/tls/tls.md>.
+
+   [RFC3552]  Rescorla, E. and B. Korver, "Guidelines for Writing RFC
+              Text on Security Considerations", BCP 72, RFC 3552,
+              DOI 10.17487/RFC3552, July 2003,
+              <https://www.rfc-editor.org/info/rfc3552>.
+
+Appendix A.  Changes Since draft-enger-httpbis-http4-wiqc-00
+
+   o  Added Geolocation-Aware Swarm Prioritization defining three
+      proximity tiers (Priority A: A1 same-city / A2 same-country,
+      Priority B: same-continent regional neighbor, Priority C:
+      intercontinental) under Priority Matching A > B > C.
+
+   o  Defined the compact 32-bit GeoTag wire representation and
+      Handshake Option Code 8 (GEO_CAPABILITY).
+
+   o  Introduced Frame Type 0x4105 (WIQC_GEO_ANNOUNCE) and stratified
+      geolocation-aware WIQC_PEX peer sampling.
+
+   o  Extended the WIQC scheduler with Geo-Weighted EDF, Geo-Stratified
+      Rarest-First, and work-conserving priority upload-share
+      allocation.
+
+   o  Added an optional application-layer semantic adaptation decoupling
+      model for localized cross-tier relay tracks.
+
+   o  Extended the WIQC-Swarm-Info ABNF grammar with geo-prio, geo-tag,
+      and geo-weights parameters.
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 24]
+
+Internet-Draft              HTTP/4 over WIQC               December 2026
+
+
+   o  Added Security and Privacy Considerations for RTT-bounded anti-
+      spoofing verification, subnet/AS Sybil caps, coarse GeoTag
+      granularity, and user/swarm geolocation opt-out controls.
+
+Appendix B.  Acknowledgements
+
+   This specification synthesizes foundational work by the IETF HTTP
+   Working Group, the QUIC Working Group, the Media over QUIC (MOQ)
+   Working Group, the Peer-to-Peer Streaming Protocol (PPSP) Working
+   Group, the BitTorrent BEP 52 authors, and the libp2p specification
+   community.
+
+Author's Address
+
+   Sebastian Enger
+   Einzelunternehmen Sebastian Enger
+   Linienstrasse 11
+   Brandenburg an der Havel  D-14776
+   Germany
+
+   Email: Sebastian.Enger@Gmail.com
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Enger                     Expires June 10, 2027                [Page 25]
