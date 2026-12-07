@@ -1,4 +1,4 @@
-# HTTP/4 over WIQC: Decentralized Real-Time Torrent Streaming Protocol
+# HTTP/4 over WIQC: Decentralized Real-Time Torrent Streaming Protocol with Geolocation Enhancements
 
 [![GitHub Commit](https://img.shields.io/badge/Commit-ce61e80-181717.svg?logo=github)](https://github.com/sebastianenger1981/http4-wiqc-spec/commit/2e727b79f7fc215198a42cbaafcfaee4549f19c7)
 [![License: CC BY 4.0](https://img.shields.io/badge/License-CC_BY_4.0-lightgrey.svg)](https://creativecommons.org/licenses/by/4.0/)
